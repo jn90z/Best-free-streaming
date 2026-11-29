@@ -47,6 +47,7 @@ public final class MainActivity extends Activity {
     private int category, requestId;
     private WebView browser;
     private VideoView video;
+    private boolean showingCatalog;
     private View fullscreen;
     private WebChromeClient.CustomViewCallback fullscreenCallback;
 
@@ -87,6 +88,7 @@ public final class MainActivity extends Activity {
     }
 
     private void setScreen() {
+        showingCatalog = false;
         closeBrowser();
         closeVideo();
         root = new LinearLayout(this);
@@ -100,6 +102,7 @@ public final class MainActivity extends Activity {
         entries = null;
         int currentRequest = ++requestId;
         setScreen();
+        showingCatalog = true;
         root.setPadding(dp(16), dp(12), dp(16), 0);
         TextView heading = label(selected == null ? "StreamShelf" : selected.title, 29, Color.WHITE);
         heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -182,35 +185,35 @@ public final class MainActivity extends Activity {
 
         String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
         int count = 0;
+        boolean isSource = source == null;
+        int columns = Math.max(2, Math.min(6, getResources().getConfiguration().screenWidthDp / 145));
+        int posterHeight = (getResources().getConfiguration().screenWidthDp - 32 - columns * 8) * 3 / (columns * 2);
+        LinearLayout posterRow = null;
         for (Catalog.Entry entry : entries) {
             if (!entry.title.toLowerCase(Locale.ROOT).contains(query)) continue;
+            if (!isSource) {
+                if (count % columns == 0) {
+                    posterRow = new LinearLayout(this);
+                    posterRow.setWeightSum(columns);
+                    rows.addView(posterRow);
+                }
+                addPoster(posterRow, entry, posterHeight);
+                count++;
+                continue;
+            }
             count++;
-            boolean isSource = source == null;
             LinearLayout card = new LinearLayout(this);
             card.setGravity(Gravity.CENTER_VERTICAL);
             card.setPadding(dp(12), dp(10), dp(12), dp(10));
             card.setBackground(shape(PANEL, 12));
             card.setFocusable(true);
-            card.setOnClickListener(view -> {
-                if (isSource) showCatalog(entry);
-                else checkTitle(entry);
-            });
-            if (!isSource) {
-                ImageView poster = new ImageView(this);
-                poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                poster.setBackground(shape(BACKGROUND, 6));
-                poster.setClipToOutline(true);
-                LinearLayout.LayoutParams imageParams = new LinearLayout.LayoutParams(dp(58), dp(79));
-                imageParams.rightMargin = dp(12);
-                card.addView(poster, imageParams);
-                loadThumbnail(entry.image, poster);
-            }
+            card.setOnClickListener(view -> showCatalog(entry));
             LinearLayout copy = new LinearLayout(this);
             copy.setOrientation(LinearLayout.VERTICAL);
             TextView title = label(entry.title, 17, Color.WHITE);
             title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
             copy.addView(title);
-            if (isSource) copy.addView(label(Catalog.host(entry.url), 13, MUTED));
+            copy.addView(label(Catalog.host(entry.url), 13, MUTED));
             card.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
             card.addView(label("›", 25, ACCENT));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
@@ -218,6 +221,41 @@ public final class MainActivity extends Activity {
             rows.addView(card, params);
         }
         status.setText(count == 0 ? "No matches." : count + (source == null ? " sources" : " titles"));
+    }
+
+    private void addPoster(LinearLayout row, Catalog.Entry entry, int posterHeight) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setBackground(shape(PANEL, 10));
+        tile.setClipToOutline(true);
+        tile.setFocusable(true);
+        tile.setOnClickListener(view -> checkTitle(entry));
+        android.util.TypedValue foreground = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, foreground, true);
+        tile.setForeground(getDrawable(foreground.resourceId));
+
+        ImageView poster = new ImageView(this);
+        poster.setBackgroundColor(0xff222f43);
+        poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        tile.addView(poster, new LinearLayout.LayoutParams(-1, dp(posterHeight)));
+        loadThumbnail(entry.image, poster);
+
+        TextView title = label(entry.title, 14, Color.WHITE);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setMaxLines(2);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        title.setPadding(dp(9), 0, dp(9), 0);
+        tile.addView(title, new LinearLayout.LayoutParams(-1, dp(54)));
+
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        params.setMargins(0, 0, dp(8), dp(10));
+        row.addView(tile, params);
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (showingCatalog && source != null) renderRows();
     }
 
     private void loadThumbnail(String image, ImageView poster) {
@@ -273,16 +311,21 @@ public final class MainActivity extends Activity {
         TextView feedback = label("Checking video links…", 15, MUTED);
         root.addView(feedback);
         network.submit(() -> {
-            List<String> links;
+            org.jsoup.nodes.Document document = null;
             try {
-                links = Catalog.playableLinks(entry.url);
-            } catch (Exception e) {
-                links = java.util.Collections.emptyList();
+                if (!Catalog.looksLikeVideo(entry.url)) document = Catalog.fetch(entry.url);
+            } catch (Exception ignored) {
+                // The browser can still handle pages requiring JavaScript or a session.
             }
-            List<String> verified = links;
+            List<String> verified = Catalog.playableLinks(entry.url, document);
+            String playerPage = Catalog.providerPlayer(document, entry.url);
             runOnUiThread(() -> {
                 if (currentRequest != requestId || isFinishing()) return;
-                feedback.setText(verified.isEmpty() ? "No direct video links passed the check." :
+                if (verified.isEmpty() && !Catalog.looksLikeVideo(entry.url)) {
+                    openPage(entry.title, playerPage);
+                    return;
+                }
+                feedback.setText(verified.isEmpty() ? "This video link is unavailable." :
                     verified.size() == 1 ? "1 video link passed the check." :
                         verified.size() + " video links passed the check.");
                 for (int i = 0; i < verified.size(); i++) {
@@ -290,7 +333,9 @@ public final class MainActivity extends Activity {
                     root.addView(button("Play " + (i + 1) + " · " + Catalog.host(link),
                         view -> playVideo(entry, link)));
                 }
-                if (verified.isEmpty()) root.addView(button("Open title page", view -> openPage(entry.title, entry.url)));
+                if (!verified.isEmpty() && !Catalog.looksLikeVideo(entry.url)) {
+                    root.addView(button("Open provider player", view -> openPage(entry.title, playerPage)));
+                }
             });
         });
     }
@@ -407,7 +452,7 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (fullscreen != null) closeFullscreen();
         else if (browser != null && browser.canGoBack()) browser.goBack();
-        else if (browser != null || video != null || (source != null && entries != null && !search.isAttachedToWindow())) showCatalog(source);
+        else if (browser != null || video != null || (source != null && !showingCatalog)) showCatalog(source);
         else if (source != null) showCatalog(null);
         else super.onBackPressed();
     }

@@ -57,6 +57,25 @@ final class Catalog {
     static List<Entry> videos(Document doc) {
         Map<String, Entry> results = new LinkedHashMap<>();
         String site = host(doc.location());
+        Element featured = doc.selectFirst("script[data-hero-payload]");
+        if (site.equals("bingebang.sx") && featured != null) {
+            try {
+                org.json.JSONArray items = new org.json.JSONArray(featured.data());
+                for (int i = 0; i < items.length(); i++) {
+                    org.json.JSONObject item = items.optJSONObject(i);
+                    if (item == null) continue;
+                    String title = first(item.optString("title"), item.optString("name"));
+                    String url = URI.create(doc.location()).resolve(item.optString("url")).toString();
+                    String poster = item.optString("poster_path");
+                    if (!title.isEmpty() && sameSite(site, host(url)) && !url.equals(doc.location())) {
+                        results.put(url, new Entry(title, url, poster.startsWith("/") ?
+                            "https://image.tmdb.org/t/p/w342" + poster : ""));
+                    }
+                }
+            } catch (org.json.JSONException | IllegalArgumentException ignored) {
+                // Continue with the regular catalog links.
+            }
+        }
         for (Element link : doc.select("a[href]")) {
             String url = link.absUrl("href");
             if (!sameSite(site, host(url))) continue;
@@ -76,12 +95,26 @@ final class Catalog {
         return new ArrayList<>(results.values());
     }
 
-    static List<String> playableLinks(String page) throws Exception {
+    static String providerPlayer(Document doc, String page) {
+        if (doc == null || !sameSite(host(page), host(doc.location()))) return page;
+        if (sameSite("bingebang.sx", host(page))) {
+            String path = URI.create(page).getPath();
+            if (path.startsWith("/movie/watch/") || path.startsWith("/tv/watch/")) {
+                String expected = path.replace("/watch/", "/play/");
+                for (Element anchor : doc.select("a[href]")) {
+                    String link = anchor.absUrl("href");
+                    if (sameSite(host(page), host(link)) && URI.create(link).getPath().equals(expected)) return link;
+                }
+            }
+        }
+        return page;
+    }
+
+    static List<String> playableLinks(String page, Document doc) {
         java.util.Set<String> candidates = new java.util.LinkedHashSet<>();
         if (looksLikeVideo(page)) {
             candidates.add(page);
-        } else {
-            Document doc = fetch(page);
+        } else if (doc != null) {
             for (Element element : doc.select("video[src], video source[src], a[href], meta[property=og:video], meta[property=og:video:url], meta[property=og:video:secure_url]")) {
                 String field = element.normalName().equals("meta") ? "content" :
                     element.normalName().equals("a") ? "href" : "src";
@@ -98,7 +131,7 @@ final class Catalog {
         return playable;
     }
 
-    private static boolean looksLikeVideo(String url) {
+    static boolean looksLikeVideo(String url) {
         if (host(url).isEmpty()) return false;
         return URI.create(url).getPath().toLowerCase(Locale.ROOT).matches(".*[.](mp4|webm|m3u8)$");
     }
