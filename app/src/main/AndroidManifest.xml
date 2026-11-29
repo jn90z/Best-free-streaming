@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="StreamShelf" android:theme="@android:style/Theme.Material.NoActionBar"
-        android:usesCleartextTraffic="false" android:allowBackup="false" android:icon="@android:drawable/ic_media_play">
+        android:usesCleartextTraffic="false" android:allowBackup="false" android:icon="@drawable/app_icon">
         <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
