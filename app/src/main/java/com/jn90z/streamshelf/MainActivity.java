@@ -317,9 +317,9 @@ public final class MainActivity extends Activity {
     private void loadVisiblePosters() {
         if (!showingCatalog || catalogScroll == null || !catalogScroll.isShown()) return;
         android.graphics.Rect visible = new android.graphics.Rect();
-        var iterator = pendingPosters.entrySet().iterator();
+        java.util.Iterator<java.util.Map.Entry<ImageView, Catalog.Entry>> iterator = pendingPosters.entrySet().iterator();
         while (iterator.hasNext()) {
-            var poster = iterator.next();
+            java.util.Map.Entry<ImageView, Catalog.Entry> poster = iterator.next();
             if (poster.getKey().getGlobalVisibleRect(visible)) {
                 loadThumbnail(poster.getValue(), poster.getKey());
                 iterator.remove();
