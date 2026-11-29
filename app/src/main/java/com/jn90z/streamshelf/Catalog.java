@@ -1,0 +1,165 @@
+package com.jn90z.streamshelf;
+
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+final class Catalog {
+    static final String DIRECTORY = "https://www.bestfreestreaming.org/sites/";
+    private static final String[] AD_HOSTS = {
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+        "google-analytics.com", "adnxs.com", "popads.net", "popcash.net",
+        "propellerads.com", "exoclick.com", "trafficjunky.net", "adsterra.com",
+        "hilltopads.net", "onclickads.net", "adform.net", "taboola.com", "outbrain.com"
+    };
+    private static final String[] DIRECTORY_UTILITIES = {
+        "bestfreestreaming.org", "sucuri.net", "virustotal.com", "themarkup.org",
+        "httpstatus.io", "similarweb.com", "withgoogle.com", "whois.com",
+        "reddit.com", "discord.com", "discord.gg", "github.com", "x.com",
+        "twitter.com", "facebook.com", "youtube.com", "telegram.org", "t.me"
+    };
+
+    static final class Entry {
+        final String title, url, image;
+        Entry(String title, String url, String image) {
+            this.title = title;
+            this.url = url;
+            this.image = image;
+        }
+    }
+
+    static Document fetch(String url) throws Exception {
+        return Jsoup.connect(url)
+            .userAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")
+            .timeout(12000).maxBodySize(3 * 1024 * 1024).get();
+    }
+
+    static List<Entry> sources(Document doc) {
+        Map<String, Entry> results = new LinkedHashMap<>();
+        for (Element link : doc.select("a[href]")) {
+            String url = link.absUrl("href");
+            String host = host(url);
+            String title = link.text().trim();
+            if (host.isEmpty() || blocked(url) || inDomains(host, DIRECTORY_UTILITIES)
+                || title.isEmpty() || title.length() > 65) continue;
+            if (title.toLowerCase(Locale.ROOT).matches(".*(report ads|check status|advertise|sponsor|privacy).*")) continue;
+            results.putIfAbsent(host, new Entry(title, url, ""));
+        }
+        return new ArrayList<>(results.values());
+    }
+
+    static List<Entry> videos(Document doc) {
+        Map<String, Entry> results = new LinkedHashMap<>();
+        String site = host(doc.location());
+        for (Element link : doc.select("a[href]")) {
+            String url = link.absUrl("href");
+            if (!sameSite(site, host(url))) continue;
+            String path = URI.create(url).getPath().toLowerCase(Locale.ROOT);
+            if (path.isEmpty() || path.equals("/") || !link.select("img").isEmpty() &&
+                path.matches("/(movies|tv|series|anime|home|sport|sports)/?")) continue;
+            Element img = link.selectFirst("img");
+            if (img == null && !path.matches(".*(/watch[-/]|/play/|/movie/|/tv/|/episode/|/film/|/stream/|\\.mp4$|\\.m3u8$).*")) continue;
+            String title = first(link.attr("title"), img == null ? "" : img.attr("alt"), link.text());
+            if (title.isEmpty() || title.length() > 160) continue;
+            String image = img == null ? "" : first(img.absUrl("data-src"), img.absUrl("data-original"),
+                img.absUrl("data-lazy-src"), img.absUrl("src"));
+            if (url.equals(doc.location())) continue;
+            results.putIfAbsent(url, new Entry(title, url, image));
+            if (results.size() == 120) break;
+        }
+        return new ArrayList<>(results.values());
+    }
+
+    static List<String> playableLinks(String page) throws Exception {
+        java.util.Set<String> candidates = new java.util.LinkedHashSet<>();
+        if (looksLikeVideo(page)) {
+            candidates.add(page);
+        } else {
+            Document doc = fetch(page);
+            for (Element element : doc.select("video[src], video source[src], a[href], meta[property=og:video], meta[property=og:video:url], meta[property=og:video:secure_url]")) {
+                String field = element.normalName().equals("meta") ? "content" :
+                    element.normalName().equals("a") ? "href" : "src";
+                String url = element.absUrl(field);
+                if (!element.normalName().equals("a") || looksLikeVideo(url)) candidates.add(url);
+                if (candidates.size() >= 6) break;
+            }
+        }
+
+        List<String> playable = new ArrayList<>();
+        for (String url : candidates) {
+            if (!host(url).isEmpty() && !blocked(url) && respondsWithVideo(url, page)) playable.add(url);
+        }
+        return playable;
+    }
+
+    private static boolean looksLikeVideo(String url) {
+        if (host(url).isEmpty()) return false;
+        return URI.create(url).getPath().toLowerCase(Locale.ROOT).matches(".*[.](mp4|webm|m3u8)$");
+    }
+
+    private static boolean respondsWithVideo(String address, String page) {
+        javax.net.ssl.HttpsURLConnection connection = null;
+        try {
+            connection = (javax.net.ssl.HttpsURLConnection) new java.net.URL(address).openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(2500);
+            connection.setReadTimeout(2500);
+            if (!address.equals(page)) connection.setRequestProperty("Referer", page);
+            connection.setRequestProperty("Range", "bytes=0-1023");
+            int status = connection.getResponseCode();
+            if (status != 200 && status != 206) return false;
+            String type = first(connection.getContentType() == null ? "" : connection.getContentType())
+                .toLowerCase(Locale.ROOT);
+            try (java.io.InputStream input = connection.getInputStream()) {
+                byte[] prefix = new byte[8];
+                int length = 0;
+                while (length < prefix.length) {
+                    int read = input.read(prefix, length, prefix.length - length);
+                    if (read < 0) break;
+                    length += read;
+                }
+                String header = new String(prefix, 0, length, java.nio.charset.StandardCharsets.US_ASCII);
+                return header.startsWith("#EXTM3U") || header.endsWith("ftyp") ||
+                    (length >= 4 && type.startsWith("video/webm") && (prefix[0] & 0xff) == 0x1a &&
+                        (prefix[1] & 0xff) == 0x45 && (prefix[2] & 0xff) == 0xdf && (prefix[3] & 0xff) == 0xa3);
+            }
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    static String first(String... strings) {
+        for (String string : strings) if (!string.trim().isEmpty()) return string.trim();
+        return "";
+    }
+
+    static String host(String url) {
+        try {
+            URI uri = URI.create(url);
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) return "";
+            return uri.getHost().toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException e) { return ""; }
+    }
+
+    static boolean sameSite(String first, String second) {
+        if (first.isEmpty() || second.isEmpty()) return false;
+        return first.replaceFirst("^www\\.", "").equals(second.replaceFirst("^www\\.", ""));
+    }
+
+    static boolean blocked(String url) {
+        return inDomains(host(url), AD_HOSTS);
+    }
+
+    private static boolean inDomains(String host, String[] domains) {
+        for (String domain : domains) if (host.equals(domain) || host.endsWith("." + domain)) return true;
+        return false;
+    }
+}

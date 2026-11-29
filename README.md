@@ -1,1 +1,15 @@
 # StreamShelf
+
+StreamShelf is an Android browser for the BestFreeStreaming.org directory. Browse the Movies, TV Shows, Anime, and Sports categories, pick a source, and filter the titles found on that source's landing page. Tap a title to check direct video links and play those that return recognizable MP4, WebM, or HLS data. If none pass, you can still open the title page in the in-app browser. The check confirms the response starts with media or a playlist. Playback can still fail if a playlist segment is unavailable, a link expires, or Android cannot decode the stream. Use **Open site** to browse sources whose listings are dynamically rendered.
+
+The catalog parser uses HTTPS and looks for thumbnail and watch-page links in server-rendered HTML. It supports common lazy-loaded image attributes and displays a placeholder when artwork is unavailable. The player browser blocks new windows, top-level cross-site navigation, third-party cookies, and requests to a list of known ad domains. Same-site ads and ads inserted into video can still appear. Playback depends on the source and its player.
+
+## Build
+
+Use JDK 17, Gradle 8.9, and Android SDK Platform 35.
+
+```sh
+gradle assembleDebug
+```
+
+The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`. Android 6.0 or newer is required.
