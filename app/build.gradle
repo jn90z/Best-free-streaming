@@ -3,12 +3,16 @@ plugins { id 'com.android.application' version '8.7.3' }
 android {
     namespace 'com.jn90z.streamshelf'
     compileSdk 35
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
     defaultConfig {
         applicationId 'com.jn90z.streamshelf'
         minSdk 23
         targetSdk 34
-        versionCode 2
-        versionName '0.2.0'
+        versionCode 3
+        versionName '0.2.1'
     }
 }
 

@@ -40,6 +40,10 @@ public final class MainActivity extends Activity {
     private final ExecutorService artwork = Executors.newFixedThreadPool(4);
     private final LruCache<String, Bitmap> thumbnails = new LruCache<>(64);
     private LinearLayout root, rows;
+    private ScrollView catalogScroll;
+    private final java.util.Map<ImageView, Catalog.Entry> pendingPosters = new java.util.LinkedHashMap<>();
+    private volatile int posterGeneration;
+    private boolean tv;
     private TextView status;
     private EditText search;
     private List<Catalog.Entry> entries;
@@ -53,6 +57,11 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        android.app.UiModeManager mode = (android.app.UiModeManager) getSystemService(UI_MODE_SERVICE);
+        tv = mode.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
+            getPackageManager().hasSystemFeature("amazon.hardware.fire_tv");
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         getWindow().setStatusBarColor(BACKGROUND);
         getWindow().setNavigationBarColor(BACKGROUND);
         showCatalog(null);
@@ -69,6 +78,15 @@ public final class MainActivity extends Activity {
         return background;
     }
 
+    private void focusStyle(View view, int color, int radius) {
+        android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
+        GradientDrawable focused = shape(color, radius);
+        focused.setStroke(dp(3), ACCENT);
+        states.addState(new int[]{android.R.attr.state_focused}, focused);
+        states.addState(new int[0], shape(color, radius));
+        view.setBackground(states);
+    }
+
     private TextView label(String value, int size, int color) {
         TextView label = new TextView(this);
         label.setText(value);
@@ -83,12 +101,15 @@ public final class MainActivity extends Activity {
         button.setAllCaps(false);
         button.setMinHeight(dp(48));
         button.setTextColor(ACCENT);
+        focusStyle(button, PANEL, 8);
         button.setOnClickListener(listener);
         return button;
     }
 
     private void setScreen() {
         showingCatalog = false;
+        posterGeneration++;
+        pendingPosters.clear();
         closeBrowser();
         closeVideo();
         root = new LinearLayout(this);
@@ -103,7 +124,7 @@ public final class MainActivity extends Activity {
         int currentRequest = ++requestId;
         setScreen();
         showingCatalog = true;
-        root.setPadding(dp(16), dp(12), dp(16), 0);
+        root.setPadding(dp(tv ? 32 : 16), dp(tv ? 20 : 12), dp(tv ? 32 : 16), 0);
         TextView heading = label(selected == null ? "StreamShelf" : selected.title, 29, Color.WHITE);
         heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         root.addView(heading);
@@ -121,7 +142,7 @@ public final class MainActivity extends Activity {
                         showCatalog(null);
                     }
                 });
-                if (category == index) tabButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(PANEL));
+                if (category == index) focusStyle(tabButton, 0xff30465b, 8);
                 tabs.addView(tabButton);
             }
             strip.addView(tabs);
@@ -139,12 +160,36 @@ public final class MainActivity extends Activity {
         search.setHintTextColor(MUTED);
         search.setHint(selected == null ? "Filter sources" : "Filter titles on this page");
         search.setPadding(dp(12), 0, dp(12), 0);
-        search.setBackground(shape(PANEL, 12));
+        focusStyle(search, PANEL, 12);
+        search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        if (tv) {
+            search.setOnKeyListener((view, code, event) -> {
+                if (code != android.view.KeyEvent.KEYCODE_DPAD_CENTER &&
+                    code != android.view.KeyEvent.KEYCODE_ENTER) return false;
+                if (event.getAction() == android.view.KeyEvent.ACTION_UP) {
+                    ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                        .showSoftInput(search, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                }
+                return true;
+            });
+        }
+        search.setOnEditorActionListener((view, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+            ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(search.getWindowToken(), 0);
+            View next = search.focusSearch(View.FOCUS_DOWN);
+            if (next != null) next.requestFocus();
+            return true;
+        });
         root.addView(search, new LinearLayout.LayoutParams(-1, dp(48)));
         status = label("Loading…", 14, MUTED);
         status.setPadding(0, dp(12), 0, dp(8));
         root.addView(status);
         ScrollView scroll = new ScrollView(this);
+        catalogScroll = scroll;
+        scroll.setFocusable(false);
+        scroll.setOnScrollChangeListener((view, x, y, oldX, oldY) -> loadVisiblePosters());
+        scroll.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> loadVisiblePosters());
         rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(rows);
@@ -177,6 +222,10 @@ public final class MainActivity extends Activity {
 
     private void renderRows() {
         if (entries == null) return;
+        posterGeneration++;
+        pendingPosters.clear();
+        View previous = getCurrentFocus();
+        Object focusKey = previous == null ? null : previous.getTag();
         rows.removeAllViews();
         if (entries.isEmpty()) {
             status.setText(source == null ? "No sources found." : "No title cards found. Try Open site.");
@@ -186,8 +235,9 @@ public final class MainActivity extends Activity {
         String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
         int count = 0;
         boolean isSource = source == null;
-        int columns = Math.max(2, Math.min(6, getResources().getConfiguration().screenWidthDp / 145));
-        int posterHeight = (getResources().getConfiguration().screenWidthDp - 32 - columns * 8) * 3 / (columns * 2);
+        int width = getResources().getConfiguration().screenWidthDp - (tv ? 64 : 32);
+        int columns = Math.max(2, Math.min(6, width / (tv ? 150 : 130)));
+        int posterHeight = Math.max(80, (width / columns - 8) * 3 / 2);
         LinearLayout posterRow = null;
         for (Catalog.Entry entry : entries) {
             if (!entry.title.toLowerCase(Locale.ROOT).contains(query)) continue;
@@ -197,7 +247,8 @@ public final class MainActivity extends Activity {
                     posterRow.setWeightSum(columns);
                     rows.addView(posterRow);
                 }
-                addPoster(posterRow, entry, posterHeight);
+                View tile = addPoster(posterRow, entry, posterHeight);
+                if (entry.url.equals(focusKey)) tile.requestFocus();
                 count++;
                 continue;
             }
@@ -205,7 +256,7 @@ public final class MainActivity extends Activity {
             LinearLayout card = new LinearLayout(this);
             card.setGravity(Gravity.CENTER_VERTICAL);
             card.setPadding(dp(12), dp(10), dp(12), dp(10));
-            card.setBackground(shape(PANEL, 12));
+            focusStyle(card, PANEL, 12);
             card.setFocusable(true);
             card.setOnClickListener(view -> showCatalog(entry));
             LinearLayout copy = new LinearLayout(this);
@@ -220,25 +271,29 @@ public final class MainActivity extends Activity {
             params.bottomMargin = dp(8);
             rows.addView(card, params);
         }
+        catalogScroll.post(this::loadVisiblePosters);
         status.setText(count == 0 ? "No matches." : count + (source == null ? " sources" : " titles"));
     }
 
-    private void addPoster(LinearLayout row, Catalog.Entry entry, int posterHeight) {
+    private View addPoster(LinearLayout row, Catalog.Entry entry, int posterHeight) {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setBackground(shape(PANEL, 10));
         tile.setClipToOutline(true);
         tile.setFocusable(true);
+        tile.setTag(entry.url);
         tile.setOnClickListener(view -> checkTitle(entry));
-        android.util.TypedValue foreground = new android.util.TypedValue();
-        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, foreground, true);
-        tile.setForeground(getDrawable(foreground.resourceId));
+        android.graphics.drawable.StateListDrawable outline = new android.graphics.drawable.StateListDrawable();
+        GradientDrawable focused = shape(Color.TRANSPARENT, 10);
+        focused.setStroke(dp(3), ACCENT);
+        outline.addState(new int[]{android.R.attr.state_focused}, focused);
+        tile.setForeground(outline);
 
         ImageView poster = new ImageView(this);
         poster.setBackgroundColor(0xff222f43);
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
         tile.addView(poster, new LinearLayout.LayoutParams(-1, dp(posterHeight)));
-        loadThumbnail(entry.image, poster);
+        pendingPosters.put(poster, entry);
 
         TextView title = label(entry.title, 14, Color.WHITE);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -251,6 +306,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
         params.setMargins(0, 0, dp(8), dp(10));
         row.addView(tile, params);
+        return tile;
     }
 
     @Override public void onConfigurationChanged(android.content.res.Configuration configuration) {
@@ -258,48 +314,90 @@ public final class MainActivity extends Activity {
         if (showingCatalog && source != null) renderRows();
     }
 
-    private void loadThumbnail(String image, ImageView poster) {
-        if (Catalog.host(image).isEmpty() || Catalog.blocked(image)) return;
-        Bitmap cached = thumbnails.get(image);
+    private void loadVisiblePosters() {
+        if (!showingCatalog || catalogScroll == null || !catalogScroll.isShown()) return;
+        android.graphics.Rect visible = new android.graphics.Rect();
+        var iterator = pendingPosters.entrySet().iterator();
+        while (iterator.hasNext()) {
+            var poster = iterator.next();
+            if (poster.getKey().getGlobalVisibleRect(visible)) {
+                loadThumbnail(poster.getValue(), poster.getKey());
+                iterator.remove();
+            }
+        }
+    }
+
+    private void loadThumbnail(Catalog.Entry entry, ImageView poster) {
+        Bitmap cached = thumbnails.get(entry.url);
         if (cached != null) {
             poster.setImageBitmap(cached);
             return;
         }
+        int generation = posterGeneration;
         artwork.submit(() -> {
+            if (generation != posterGeneration) return;
+            Bitmap bitmap = downloadThumbnail(entry.image, entry.url);
+            if (bitmap == null && generation == posterGeneration) {
+                try {
+                    String alternative = Catalog.pageArtwork(entry.url);
+                    if (!alternative.equals(entry.image)) bitmap = downloadThumbnail(alternative, entry.url);
+                } catch (Exception ignored) {
+                    // Leave the placeholder when artwork is unavailable.
+                }
+            }
+            if (bitmap != null) {
+                thumbnails.put(entry.url, bitmap);
+                Bitmap result = bitmap;
+                runOnUiThread(() -> {
+                    if (generation == posterGeneration) poster.setImageBitmap(result);
+                });
+            }
+        });
+    }
+
+    private Bitmap downloadThumbnail(String image, String page) {
+        for (int redirect = 0; redirect < 4; redirect++) {
+            if (Catalog.host(image).isEmpty() || Catalog.blocked(image)) return null;
             HttpsURLConnection connection = null;
             try {
                 connection = (HttpsURLConnection) new URL(image).openConnection();
-                connection.setConnectTimeout(6000);
-                connection.setReadTimeout(6000);
+                connection.setConnectTimeout(5000);
+                connection.setReadTimeout(5000);
                 connection.setInstanceFollowRedirects(false);
+                connection.setRequestProperty("Referer", page);
+                int code = connection.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null) return null;
+                    image = new URL(new URL(image), location).toString();
+                    continue;
+                }
+                if (code != 200) return null;
                 try (java.io.InputStream input = connection.getInputStream()) {
                     byte[] bytes = new byte[2 * 1024 * 1024];
                     int length = 0, read;
                     while (length < bytes.length && (read = input.read(bytes, length, bytes.length - length)) > 0) {
                         length += read;
                     }
-                    if (length == bytes.length) return;
+                    if (length == bytes.length) return null;
                     BitmapFactory.Options options = new BitmapFactory.Options();
                     options.inJustDecodeBounds = true;
                     BitmapFactory.decodeByteArray(bytes, 0, length, options);
-                    if (options.outWidth <= 0 || options.outHeight <= 0) return;
+                    if (options.outWidth <= 0 || options.outHeight <= 0) return null;
                     options.inSampleSize = 1;
                     while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 320) {
                         options.inSampleSize *= 2;
                     }
                     options.inJustDecodeBounds = false;
-                    Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, length, options);
-                    if (bitmap != null) {
-                        thumbnails.put(image, bitmap);
-                        runOnUiThread(() -> poster.setImageBitmap(bitmap));
-                    }
+                    return BitmapFactory.decodeByteArray(bytes, 0, length, options);
                 }
             } catch (Exception ignored) {
-                // Keep the placeholder when the provider does not serve this thumbnail.
+                return null;
             } finally {
                 if (connection != null) connection.disconnect();
             }
-        });
+        }
+        return null;
     }
 
     private void checkTitle(Catalog.Entry entry) {

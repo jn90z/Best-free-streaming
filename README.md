@@ -17,3 +17,7 @@ The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`. Android 6.0 or 
 ## GitHub Actions
 
 The **Android APK** workflow builds and verifies a debug APK on pushes to and pull requests targeting `main` or `develop`. To build manually, open [Actions → Android APK](https://github.com/jn90z/Best-free-streaming/actions/workflows/android.yml) and select **Run workflow**. Open the completed run and download the **StreamShelf-debug** artifact, then extract `app-debug.apk`.
+
+Title artwork loads as cards scroll into view. When a catalog card has no usable image, StreamShelf checks the title page for its published poster or preview image.
+
+The grid adapts to portrait and landscape. On Fire TV, use the directional pad to move focus and Select to open a card or bring up the keyboard in the search field. The in-app browser uses the provider's own player controls, whose remote support varies by site.

@@ -87,12 +87,35 @@ final class Catalog {
             String title = first(link.attr("title"), img == null ? "" : img.attr("alt"), link.text());
             if (title.isEmpty() || title.length() > 160) continue;
             String image = img == null ? "" : first(img.absUrl("data-src"), img.absUrl("data-original"),
-                img.absUrl("data-lazy-src"), img.absUrl("src"));
+                img.absUrl("data-lazy-src"), img.absUrl("data-original-src"), img.absUrl("src"));
             if (url.equals(doc.location())) continue;
             results.putIfAbsent(url, new Entry(title, url, image));
             if (results.size() == 120) break;
         }
         return new ArrayList<>(results.values());
+    }
+
+    static String pageArtwork(String page) throws Exception {
+        Document doc = fetch(page);
+        if (!sameSite(host(page), host(doc.location()))) return "";
+        return pageArtwork(doc);
+    }
+
+    static String pageArtwork(Document doc) {
+        for (Element script : doc.select("script[type=application/ld+json]")) {
+            try {
+                org.json.JSONObject item = new org.json.JSONObject(script.data());
+                String type = item.optString("@type");
+                if (type.equals("Movie") || type.equals("TVSeries") || type.equals("TVEpisode")) {
+                    String image = item.optString("image");
+                    if (!host(image).isEmpty()) return image;
+                }
+            } catch (org.json.JSONException ignored) {
+                // Other structured data may use a different shape.
+            }
+        }
+        Element image = doc.selectFirst("meta[property=og:image], meta[name=twitter:image]");
+        return image == null ? "" : image.absUrl("content");
     }
 
     static String providerPlayer(Document doc, String page) {
