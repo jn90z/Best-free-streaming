@@ -46,6 +46,10 @@ public final class MainActivity extends Activity {
     private boolean tv;
     private TextView status;
     private EditText search;
+    private org.jsoup.nodes.Document providerDocument;
+    private String providerQuery = "";
+    private List<Catalog.Entry> providerResults;
+    private Runnable searchPageReady;
     private List<Catalog.Entry> entries;
     private Catalog.Entry source;
     private int category, requestId;
@@ -108,6 +112,7 @@ public final class MainActivity extends Activity {
 
     private void setScreen() {
         showingCatalog = false;
+        searchPageReady = null;
         posterGeneration++;
         pendingPosters.clear();
         closeBrowser();
@@ -119,6 +124,11 @@ public final class MainActivity extends Activity {
     }
 
     private void showCatalog(Catalog.Entry selected) {
+        if (source != selected) {
+            providerDocument = null;
+            providerQuery = "";
+            providerResults = null;
+        }
         source = selected;
         entries = null;
         int currentRequest = ++requestId;
@@ -158,7 +168,8 @@ public final class MainActivity extends Activity {
         search.setSingleLine();
         search.setTextColor(Color.WHITE);
         search.setHintTextColor(MUTED);
-        search.setHint(selected == null ? "Filter sources" : "Filter titles on this page");
+        search.setHint(selected == null ? "Filter sources" : "Search " + selected.title);
+        if (selected != null) search.setText(providerQuery);
         search.setPadding(dp(12), 0, dp(12), 0);
         focusStyle(search, PANEL, 12);
         search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
@@ -174,14 +185,23 @@ public final class MainActivity extends Activity {
             });
         }
         search.setOnEditorActionListener((view, action, event) -> {
-            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+            boolean enter = event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER;
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH && !enter) return false;
+            if (enter && event.getAction() != android.view.KeyEvent.ACTION_UP) return true;
+            if (selected != null) {
+                submitProviderSearch();
+                return true;
+            }
             ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
                 .hideSoftInputFromWindow(search.getWindowToken(), 0);
             View next = search.focusSearch(View.FOCUS_DOWN);
             if (next != null) next.requestFocus();
             return true;
         });
-        root.addView(search, new LinearLayout.LayoutParams(-1, dp(48)));
+        LinearLayout searchRow = new LinearLayout(this);
+        searchRow.addView(search, new LinearLayout.LayoutParams(0, dp(48), 1));
+        if (selected != null) searchRow.addView(button("Search", view -> submitProviderSearch()));
+        root.addView(searchRow);
         status = label("Loading…", 14, MUTED);
         status.setPadding(0, dp(12), 0, dp(8));
         root.addView(status);
@@ -196,10 +216,15 @@ public final class MainActivity extends Activity {
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { renderRows(); }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { if (selected == null) renderRows(); }
             @Override public void afterTextChanged(Editable s) {}
         });
 
+        if (selected != null && providerResults != null) {
+            entries = providerResults;
+            renderRows();
+            return;
+        }
         String url = selected == null ? Catalog.DIRECTORY + PATHS[category] : selected.url;
         network.submit(() -> {
             try {
@@ -207,6 +232,7 @@ public final class MainActivity extends Activity {
                 List<Catalog.Entry> result = selected == null ? Catalog.sources(document) : Catalog.videos(document);
                 runOnUiThread(() -> {
                     if (currentRequest != requestId || isFinishing()) return;
+                    if (selected != null) providerDocument = document;
                     entries = result;
                     renderRows();
                 });
@@ -217,6 +243,78 @@ public final class MainActivity extends Activity {
                     rows.addView(button("Retry", view -> showCatalog(selected)));
                 });
             }
+        });
+    }
+
+    private void submitProviderSearch() {
+        Catalog.Entry selected = source;
+        if (selected == null) return;
+        providerQuery = search.getText().toString().trim();
+        providerResults = null;
+        ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+            .hideSoftInputFromWindow(search.getWindowToken(), 0);
+        if (providerQuery.isEmpty()) {
+            showCatalog(selected);
+            return;
+        }
+
+        String query = providerQuery;
+        String url = Catalog.searchUrl(selected.url, providerDocument, query, category == 1);
+        openPage("Search " + selected.title, url.isEmpty() ? selected.url : url);
+        WebView searchBrowser = browser;
+        TextView progress = label("Searching for “" + query + "”…", 14, MUTED);
+        root.addView(progress, 1);
+        searchPageReady = () -> {
+            if (url.isEmpty()) fillProviderSearch(searchBrowser, query, progress, 8);
+            else collectSearchResults(searchBrowser, selected, progress, 14);
+        };
+    }
+
+    private void collectSearchResults(WebView view, Catalog.Entry selected, TextView progress, int retries) {
+        if (browser != view || !Catalog.sameSite(Catalog.host(selected.url), Catalog.host(view.getUrl() == null ? "" : view.getUrl()))) return;
+        boolean bingeBang = Catalog.sameSite("bingebang.sx", Catalog.host(selected.url));
+        String selector = bingeBang ? "a.card[data-type][data-title][href]" : "main a[href], [role=main] a[href]";
+        String script = "(function(){return Array.from(document.querySelectorAll('" + selector + "')).filter(function(a){" +
+            "return a.querySelector('.card-title,img')||/\\/(watch|movie|tv|episode|film)\\//i.test(a.pathname);" +
+            "}).slice(0,300).map(function(a){var c=a.cloneNode(true),t=c.querySelector('.card-title')," +
+            "p=a.querySelector('.card-thumb-img');if(t)c.title=t.textContent.trim();" +
+            "if(a.dataset.poster&&a.dataset.poster.charAt(0)==='/'){var j=document.createElement('img');" +
+            "j.src='https://image.tmdb.org/t/p/w342'+a.dataset.poster;c.appendChild(j);}" +
+            "if(p&&!c.querySelector('img')){var bg=getComputedStyle(p).backgroundImage;" +
+            "if(bg.slice(0,5)==='url(\"'){var i=document.createElement('img');i.src=bg.slice(5,-2);c.appendChild(i);}}" +
+            "return c.outerHTML;}).join('');})()";
+        view.evaluateJavascript(script, value -> {
+            if (browser != view || value == null) return;
+            try {
+                Object html = new org.json.JSONTokener(value).nextValue();
+                if (html instanceof String) {
+                    List<Catalog.Entry> results = Catalog.videos(org.jsoup.Jsoup.parse((String) html, view.getUrl()));
+                    if (!results.isEmpty()) {
+                        providerResults = results;
+                        showCatalog(selected);
+                        return;
+                    }
+                }
+            } catch (org.json.JSONException ignored) {
+                // Leave the provider's search page available.
+            }
+            if (retries > 0) view.postDelayed(() -> collectSearchResults(view, selected, progress, retries - 1), 450);
+            else progress.setText("Showing the provider’s search page");
+        });
+    }
+
+    private void fillProviderSearch(WebView view, String query, TextView progress, int retries) {
+        if (browser != view || !Catalog.sameSite(Catalog.host(source.url), Catalog.host(view.getUrl() == null ? "" : view.getUrl()))) return;
+        String script = "(function(){var inputs=document.querySelectorAll('input[type=search],input[name=q],input[name=search],input[name=keyword],input[placeholder*=Search i]');" +
+            "var i=Array.from(inputs).find(function(e){return e.offsetWidth&&e.offsetHeight&&!e.disabled;});" +
+            "if(!i)return false;i.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(i," +
+            org.json.JSONObject.quote(query) + ");i.dispatchEvent(new Event('input',{bubbles:true}));" +
+            "if(i.form){if(i.form.requestSubmit)i.form.requestSubmit();else{var b=i.form.querySelector('[type=submit]');if(b)b.click();}}return true;})()";
+        view.evaluateJavascript(script, value -> {
+            if (browser != view) return;
+            if ("true".equals(value)) progress.setText("Showing the provider’s search page");
+            else if (retries > 0) view.postDelayed(() -> fillProviderSearch(view, query, progress, retries - 1), 450);
+            else progress.setText("Open the provider’s search to enter “" + query + "”");
         });
     }
 
@@ -232,7 +330,7 @@ public final class MainActivity extends Activity {
             return;
         }
 
-        String query = search.getText().toString().trim().toLowerCase(Locale.ROOT);
+        String query = source == null ? search.getText().toString().trim().toLowerCase(Locale.ROOT) : "";
         int count = 0;
         boolean isSource = source == null;
         int width = getResources().getConfiguration().screenWidthDp - (tv ? 64 : 32);
@@ -499,6 +597,13 @@ public final class MainActivity extends Activity {
                     return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
                 }
                 return null;
+            }
+
+            @Override public void onPageFinished(WebView view, String address) {
+                if (browser != view || !Catalog.sameSite(siteHost, Catalog.host(address))) return;
+                Runnable ready = searchPageReady;
+                searchPageReady = null;
+                if (ready != null) ready.run();
             }
 
             @Override public void onPageStarted(WebView view, String address, Bitmap icon) {

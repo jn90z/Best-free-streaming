@@ -54,6 +54,36 @@ final class Catalog {
         return new ArrayList<>(results.values());
     }
 
+    static String searchUrl(String provider, Document doc, String query, boolean television) {
+        if (sameSite("bingebang.sx", host(provider))) {
+            return "https://bingebang.sx/explore?type=" + (television ? "tv" : "movie") + "&q=" + encode(query);
+        }
+        if (doc == null || !sameSite(host(provider), host(doc.location()))) return "";
+        for (Element form : doc.select("form")) {
+            if (!form.attr("method").isEmpty() && !form.attr("method").equalsIgnoreCase("get")) continue;
+            Element input = form.selectFirst("input[type=search][name], input[name=q], input[name=s], input[name=search], input[name=keyword], input[name=query]");
+            if (input == null) continue;
+            String action = form.hasAttr("action") && !form.attr("action").isEmpty() ? form.absUrl("action") : doc.location();
+            if (!sameSite(host(provider), host(action))) continue;
+            action = action.split("#", 2)[0];
+            StringBuilder url = new StringBuilder(action);
+            url.append(action.contains("?") ? '&' : '?');
+            for (Element hidden : form.select("input[type=hidden][name][value]:not([disabled])")) {
+                url.append(encode(hidden.attr("name"))).append('=').append(encode(hidden.val())).append('&');
+            }
+            return url.append(encode(input.attr("name"))).append('=').append(encode(query)).toString();
+        }
+        return "";
+    }
+
+    private static String encode(String value) {
+        try {
+            return java.net.URLEncoder.encode(value, "UTF-8");
+        } catch (java.io.UnsupportedEncodingException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
     static List<Entry> videos(Document doc) {
         Map<String, Entry> results = new LinkedHashMap<>();
         String site = host(doc.location());

@@ -21,3 +21,5 @@ The **Android APK** workflow builds and verifies a debug APK on pushes to and pu
 Title artwork loads as cards scroll into view. When a catalog card has no usable image, StreamShelf checks the title page for its published poster or preview image.
 
 The grid adapts to portrait and landscape. On Fire TV, use the directional pad to move focus and Select to open a card or bring up the keyboard in the search field. The in-app browser uses the provider's own player controls, whose remote support varies by site.
+
+Provider search is submitted with the **Search** button or the keyboard's search action. BingeBang's Movies and TV Shows categories query their respective catalogs. Providers with recognizable GET search forms open their search result pages, and when title cards can be read they appear in the app's grid. For other sites, StreamShelf tries to fill the visible provider search box and leaves the page open when the site needs interaction.
