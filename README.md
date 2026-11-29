@@ -13,3 +13,7 @@ gradle assembleDebug
 ```
 
 The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`. Android 6.0 or newer is required.
+
+## GitHub Actions
+
+The **Android APK** workflow builds and verifies a debug APK on pushes to and pull requests targeting `main` or `develop`. To build manually, open [Actions → Android APK](https://github.com/jn90z/Best-free-streaming/actions/workflows/android.yml) and select **Run workflow**. Open the completed run and download the **StreamShelf-debug** artifact, then extract `app-debug.apk`.
